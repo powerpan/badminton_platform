@@ -19,16 +19,27 @@ const keys = new Map<string, string>();
 const timer = setInterval(() => { now.value = Date.now() + offset; }, 1000);
 const pending = computed(() => payment.value?.status === 'pending' && new Date(payment.value.expires_at).getTime() > now.value);
 const money = (cents: number) => `¥${(cents / 100).toFixed(2)}`;
-const status = computed(() => ({ pending: '待付款', succeeded: '已付款', canceled: '已取消', expired: '已过期', refunded: '已退款' }[payment.value?.status || 'pending']));
+const statusLabels = { pending: '待付款', succeeded: '已付款', canceled: '已取消', expired: '已过期', refunded: '已退款' };
+const queriedAt = ref('');
+const status = computed(() => {
+  if (!payment.value) return '';
+  const label = statusLabels[payment.value.status];
+  return queriedAt.value ? `${label} · 查询于 ${queriedAt.value}` : label;
+});
 
-async function refresh() {
+async function query(source: 'manual' | 'open' | 'submit' = 'manual') {
   if (!props.paymentId) return;
+  if (source === 'manual' && (loading.value || busy.value)) return;
+  if (source !== 'submit') { error.value = ''; notice.value = ''; }
+  queriedAt.value = '';
   const current = ++version; loading.value = true;
   try {
     const response = await getPayment(props.paymentId);
     if (current !== version || !visible.value) return;
     payment.value = response.data;
-    offset = new Date(response.data.server_now).getTime() - Date.now(); now.value = Date.now() + offset;
+    const serverTime = new Date(response.data.server_now);
+    offset = serverTime.getTime() - Date.now(); now.value = serverTime.getTime();
+    if (source === 'manual') queriedAt.value = serverTime.toLocaleTimeString('zh-CN', { hour12: false });
     if (payment.value.status === 'succeeded' && !reported) {
       reported = true; emit('paid', payment.value);
       if (payment.value.business_type === 'shop' && payment.value.shop_order_id) {
@@ -36,15 +47,14 @@ async function refresh() {
         await router.push({ path: pickupPath(payment.value.shop_order_id), query: { handoff: '1' } });
       }
     }
+  } catch (e) {
+    if (source === 'submit') throw e;
+    if (current === version && visible.value) error.value = e instanceof Error ? e.message : '付款状态暂时无法查询';
   } finally { if (current === version) loading.value = false; }
 }
-async function query() {
-  error.value = '';
-  try { await refresh(); } catch (e) { error.value = e instanceof Error ? e.message : '付款状态暂时无法查询'; }
-}
 watch(() => [visible.value, props.paymentId] as const, async ([open]) => {
-  version++; payment.value = undefined; error.value = ''; notice.value = ''; reported = false;
-  if (open) await query();
+  version++; loading.value = false; payment.value = undefined; error.value = ''; notice.value = ''; reported = false;
+  if (open) await query('open');
 });
 
 async function submit(action: PaymentAction) {
@@ -56,7 +66,7 @@ async function submit(action: PaymentAction) {
     key ||= sessionStorage.getItem(storageKey) || createRequestKey();
     keys.set(storageKey, key); sessionStorage.setItem(storageKey, key);
     await paymentAction(props.paymentId, action, key);
-    await refresh();
+    await query('submit');
     sessionStorage.removeItem(storageKey); keys.delete(storageKey);
     if (action === 'mock-fail') notice.value = '已模拟付款失败，本次没有收款，可以再次付款。';
     if (action === 'cancel') notice.value = '补差单已取消，原预约保持不变。';
@@ -64,7 +74,7 @@ async function submit(action: PaymentAction) {
   } catch (e) {
     error.value = e instanceof Error ? e.message : '请求未得到确认';
     try {
-      await refresh();
+      await query('submit');
       if (payment.value?.status === 'succeeded') error.value = '';
       else if (payment.value?.status === 'pending') error.value += '。已重新查询，当前仍待付款。';
     } catch { error.value += '。暂时无法确认结果，请查询状态或使用原请求重试。'; }
@@ -93,7 +103,7 @@ onUnmounted(() => { version++; clearInterval(timer); });
     </div>
     <template #footer>
       <div class="payment-actions">
-        <el-button :disabled="busy || loading" @click="query">查询状态</el-button>
+        <el-button :disabled="busy || loading" @click="query()">{{ loading && !busy ? '查询中…' : '查询状态' }}</el-button>
         <template v-if="pending">
           <el-button v-if="payment?.purpose === 'reschedule'" :disabled="busy || loading" @click="submit('cancel')">取消补差</el-button>
           <el-button v-if="payment?.pay_method === 'mock_alipay'" :disabled="busy || loading" @click="submit('mock-fail')">模拟失败</el-button>
