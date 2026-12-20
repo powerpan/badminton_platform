@@ -1,10 +1,10 @@
-/** Generate a UUID for a new command; callers retain it when retrying that command. */
+/** 重试同一笔操作时复用原请求号。 */
 export function createRequestKey(): string {
   const crypto = globalThis.crypto;
   if (typeof crypto?.randomUUID === "function") {
     return crypto.randomUUID();
   }
-  // HTTP origins may lack randomUUID even though secure random bytes are available.
+  // 部分 HTTP 页面只提供 getRandomValues。
   if (typeof crypto?.getRandomValues !== "function") {
     throw new Error("当前浏览器不支持安全随机数，请更新浏览器后重试。");
   }

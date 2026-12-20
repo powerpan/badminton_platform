@@ -200,7 +200,10 @@ async function pay(reservation: Reservation) {
 }
 
 async function cancel(reservation: Reservation) {
-  const tip = reservation.status === "pending"
+  const pendingBatch = reservation.status === 'pending' ? reservation.batch_no : null;
+  const tip = pendingBatch
+    ? `这笔合并预约共 ${reservation.batch_size} 场，取消后会同时释放全部场次。确认取消整组？`
+    : reservation.status === "pending"
     ? "确认取消该待支付预约？取消后会释放场地占用，不涉及退款。"
     : "确认取消该预约？取消后按原支付渠道退款并扣回对应积分。";
   try {
@@ -216,7 +219,7 @@ async function cancel(reservation: Reservation) {
   message.value = "";
   errorMessage.value = "";
   try {
-    const response = await cancelReservation(reservation.id);
+    const response = await cancelReservation(reservation.id, pendingBatch);
     if (selectedReservation.value?.id === reservation.id) {
       selectedReservation.value = response.data;
     }
@@ -288,7 +291,12 @@ onUnmounted(() => {
 
     <el-table v-if="!errorMessage || reservations.length" class="reservation-desktop-table" v-loading="loading" :data="reservations" empty-text="暂无预约记录" stripe>
       <el-table-column prop="reservation_no" label="预约号" min-width="150" />
-      <el-table-column prop="court_name" label="场地" min-width="120" />
+      <el-table-column label="场地" min-width="120">
+        <template #default="{ row }">
+          {{ row.court_name }}
+          <small v-if="row.batch_no" class="payment-countdown">合并单 · 共 {{ row.batch_size }} 场</small>
+        </template>
+      </el-table-column>
       <el-table-column prop="reserve_date" label="日期" min-width="115" />
       <el-table-column label="时间" min-width="120">
         <template #default="{ row }">{{ row.start_time }}-{{ row.end_time }}</template>
@@ -303,7 +311,7 @@ onUnmounted(() => {
           <el-button v-if="row.reschedule_payment_id" link type="primary" @click="openSupplement(row.reschedule_payment_id)">改期补差待付</el-button>
         </template>
       </el-table-column>
-      <el-table-column label="操作" fixed="right" width="178">
+      <el-table-column label="操作" fixed="right" width="200">
         <template #default="{ row }">
           <el-button link type="primary" @click="openReservationDetail(row)">详情</el-button>
           <el-button
@@ -314,7 +322,7 @@ onUnmounted(() => {
             :loading="actionId === row.id"
             @click="pay(row)"
           >
-            支付
+            {{ row.batch_no ? '合并支付' : '支付' }}
           </el-button>
           <el-button
             link
@@ -334,11 +342,12 @@ onUnmounted(() => {
         <div class="reservation-line-heading"><strong>{{ item.court_name }}</strong><el-tag :type="statusType(item.status)" effect="plain">{{ statusText(item.status) }}</el-tag></div>
         <p>{{ item.reserve_date }} · {{ item.start_time }}–{{ item.end_time }}</p>
         <small>{{ item.reservation_no }}</small>
+        <small v-if="item.batch_no">合并单 · 共 {{ item.batch_size }} 场</small>
         <span v-if="item.status === 'pending'" class="payment-countdown">{{ countdownText(item.order_expires_at, now) }}</span>
         <el-button v-if="item.reschedule_payment_id" link type="primary" @click="openSupplement(item.reschedule_payment_id)">改期补差待付款</el-button>
         <div class="reservation-line-actions"><b>{{ formatMoney(item.payable_amount_cents) }}</b>
           <el-button @click="openReservationDetail(item)">详情</el-button>
-          <el-button v-if="canPay(item)" type="primary" :loading="actionId === item.id" @click="pay(item)">支付</el-button>
+          <el-button v-if="canPay(item)" type="primary" :loading="actionId === item.id" @click="pay(item)">{{ item.batch_no ? '合并支付' : '支付' }}</el-button>
           <el-button v-if="canCancel(item)" link type="danger" :loading="actionId === item.id" @click="cancel(item)">取消</el-button>
         </div>
       </article>
@@ -365,6 +374,7 @@ onUnmounted(() => {
         <el-descriptions-item label="优惠金额">-{{ formatMoney(selectedReservation.discount_amount_cents) }}</el-descriptions-item>
         <el-descriptions-item label="应付金额">{{ formatMoney(selectedReservation.payable_amount_cents) }}</el-descriptions-item>
         <el-descriptions-item label="积分">+{{ selectedReservation.points_awarded || 0 }}</el-descriptions-item>
+        <el-descriptions-item v-if="selectedReservation.batch_no" label="合并单号">{{ selectedReservation.batch_no }}（{{ selectedReservation.batch_size }} 场）</el-descriptions-item>
         <el-descriptions-item label="订单号">{{ selectedReservation.order_no || "-" }}</el-descriptions-item>
         <el-descriptions-item label="支付方式">{{ payMethodText(selectedReservation.order_pay_method) }}</el-descriptions-item>
         <el-descriptions-item label="支付截止">{{ formatDeadline(selectedReservation.order_expires_at) }}</el-descriptions-item>
@@ -379,7 +389,7 @@ onUnmounted(() => {
         <el-button @click="detailVisible = false">关闭</el-button>
         <el-button v-if="selectedReservation.reschedule_payment_id" type="primary" @click="openSupplement(selectedReservation.reschedule_payment_id)">支付改期差额</el-button>
         <el-button v-if="canReschedule(selectedReservation)" type="primary" @click="detailVisible = false; rescheduleVisible = true">预约改期</el-button>
-        <el-button v-if="canPay(selectedReservation)" type="primary" :loading="actionId === selectedReservation.id" @click="pay(selectedReservation)">支付</el-button>
+        <el-button v-if="canPay(selectedReservation)" type="primary" :loading="actionId === selectedReservation.id" @click="pay(selectedReservation)">{{ selectedReservation.batch_no ? '合并支付' : '支付' }}</el-button>
         <el-button v-if="canCancel(selectedReservation)" type="danger" plain :loading="actionId === selectedReservation.id" @click="cancel(selectedReservation)">取消预约</el-button>
       </div>
     </div>

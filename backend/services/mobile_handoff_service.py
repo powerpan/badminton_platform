@@ -212,7 +212,7 @@ async def exchange(settings, request_id, body):
         issuing_raw = encode(state)
         refresh_token = None
         try:
-            # Only the CAS winner issues a session; retries cannot issue another one.
+            # 只有原子更新成功的请求可以签发会话。
             user_info = await auth_service.public_current_user(user)
             access, refresh_token = await auth_service.issue_tokens(settings, user)
             await eligible(settings, state['user_id'], state['order_id'], state['password_digest'])

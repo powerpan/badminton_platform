@@ -63,7 +63,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="page-header"><h1>球友圈管理</h1><p>查看球友动态，处理不合适的内容。</p></section>
+  <section class="page-header"><h1>球友圈管理</h1><p>可隐藏已发布的动态。发布前的拦截规则请到<RouterLink to="/admin/configs">规则配置</RouterLink>修改。</p></section>
   <el-card shadow="never" class="admin-shell element-admin">
     <section v-loading="loading" class="admin-section">
       <el-form inline class="element-filter">

@@ -101,7 +101,7 @@ export const useAuthStore = defineStore("auth", {
       }
       const session = this.refreshToken;
       const response = await getProfile();
-      // A late response from the old account must not overwrite a phone handoff.
+      // 忽略切换账号前发出的资料请求。
       if (this.refreshToken !== session) return this.user;
       this.token = localStorage.getItem('bf_token') || this.token;
       this.refreshToken = localStorage.getItem('bf_refresh_token') || this.refreshToken;
@@ -123,7 +123,7 @@ export const useAuthStore = defineStore("auth", {
         try {
           await logoutRequest({ refresh_token: refreshToken });
         } catch {
-          // Local session is already cleared; logout should not block navigation.
+          // 本地会话已清除，服务端退出失败也允许跳转。
         }
       }
     },

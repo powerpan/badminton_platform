@@ -96,13 +96,16 @@ async function reloadDetail(id: number) {
 watch(reservationDetailVisible, visible => { if (!visible) { detailVersion++; detailLoading.value = false; } });
 
 async function cancelAdminReservation(reservation: Reservation) {
-  const tip = reservation.status === "pending"
+  const pendingBatch = reservation.status === 'pending' ? reservation.batch_no : null;
+  const tip = pendingBatch
+    ? `这笔合并预约共 ${reservation.batch_size} 场，取消后会同时释放全部场次。确认取消整组？`
+    : reservation.status === "pending"
     ? `确认取消待支付预约 ${reservation.reservation_no}？取消后会释放场地占用。`
     : `确认取消预约 ${reservation.reservation_no}？`;
   if (!(await confirmAction(tip))) return;
   mutating.value = true;
   try {
-    await adminCancelReservation(reservation.id);
+    await adminCancelReservation(reservation.id, pendingBatch);
     if (selectedReservation.value?.id === reservation.id) {
       await reloadDetail(reservation.id);
     }
@@ -166,7 +169,7 @@ onMounted(async () => {
         <el-form-item label="来源"><el-select v-model="reservationFilters.source" clearable class="short-select" @change="refreshReservations(true)"><el-option label="线上预约" value="online" /><el-option label="到店开场" value="walk_in" /><el-option label="到店续场" value="walk_in_extension" /></el-select></el-form-item>
         <el-form-item label="支付渠道"><el-select v-model="reservationFilters.pay_method" clearable class="medium-select" @change="refreshReservations(true)"><el-option label="储值余额" value="balance" /><el-option label="模拟支付宝" value="mock_alipay" /></el-select></el-form-item>
         <el-form-item label="开单经办"><el-input v-model="reservationFilters.operator" maxlength="50" placeholder="经办用户名或昵称" @keyup.enter="refreshReservations(true)" /></el-form-item>
-        <el-form-item label="完整单号"><el-input v-model="reservationFilters.order_no" maxlength="64" placeholder="预约、订单、支付或退款号" @keyup.enter="refreshReservations(true)" /></el-form-item>
+        <el-form-item label="完整单号"><el-input v-model="reservationFilters.order_no" maxlength="64" placeholder="预约、合并、订单、支付或退款号" @keyup.enter="refreshReservations(true)" /></el-form-item>
         <el-form-item label="开始日期"><el-date-picker v-model="reservationFilters.date_from" type="date" value-format="YYYY-MM-DD" /></el-form-item>
         <el-form-item label="结束日期"><el-date-picker v-model="reservationFilters.date_to" type="date" value-format="YYYY-MM-DD" /></el-form-item>
         <el-form-item><el-button type="primary" @click="refreshReservations(true)">查询预约</el-button></el-form-item>
@@ -230,7 +233,8 @@ onMounted(async () => {
           <el-descriptions-item label="优惠金额">-{{ formatMoney(selectedReservation.discount_amount_cents) }}</el-descriptions-item>
           <el-descriptions-item label="应付金额">{{ formatMoney(selectedReservation.payable_amount_cents) }}</el-descriptions-item>
           <el-descriptions-item label="积分">+{{ selectedReservation.points_awarded || 0 }}</el-descriptions-item>
-          <el-descriptions-item label="订单号">{{ selectedReservation.order_no || "-" }}</el-descriptions-item>
+          <el-descriptions-item v-if="selectedReservation.batch_no" label="合并单号">{{ selectedReservation.batch_no }}（{{ selectedReservation.batch_size }} 场）</el-descriptions-item>
+        <el-descriptions-item label="订单号">{{ selectedReservation.order_no || "-" }}</el-descriptions-item>
           <el-descriptions-item label="订单状态">{{ orderStatusText(selectedReservation.order_status) }}</el-descriptions-item>
           <el-descriptions-item label="支付方式">{{ payMethodText(selectedReservation.order_pay_method) }}</el-descriptions-item>
           <el-descriptions-item label="支付截止">{{ formatDeadline(selectedReservation.order_expires_at) }}</el-descriptions-item>

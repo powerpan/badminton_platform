@@ -8,13 +8,13 @@ import type { Reservation } from "./reservation";
 import type { ShopOrder, ShopProduct } from "./shop";
 
 export interface ConfigItem {
-  id: number;
+  id: number | null;
   config_key: string;
   config_value: string;
   description: string;
   updated_by: number | null;
-  created_at: string;
-  updated_at: string;
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 export interface StatisticsOverview {
@@ -207,8 +207,8 @@ export function adminGetReservation(reservationId: number) {
   return http.get<unknown, ApiResponse<AdminBookingDetail>>(`/admin/reservations/${reservationId}`);
 }
 
-export function adminCancelReservation(reservationId: number) {
-  return http.put<unknown, ApiResponse<Reservation>>(`/admin/reservations/${reservationId}/cancel`);
+export function adminCancelReservation(reservationId: number, pendingBatch?: string | null) {
+  return http.put<unknown, ApiResponse<Reservation>>(`/admin/reservations/${reservationId}/cancel`, pendingBatch ? { pending_batch: pendingBatch } : {});
 }
 
 export function adminGetAnnouncements(params: { status?: string; page?: number; page_size?: number } = {}) {

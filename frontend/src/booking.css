@@ -1,4 +1,3 @@
-/* Booking V2 owns its layout; no legacy booking selectors are loaded. */
 .product-shell.is-booking .club-header { height: 68px; }
 .product-shell.is-booking .club-footer { margin-top: 12px; }
 .reservation-planner { --booking-accent: #176447; --booking-line: #e3e7e4; --booking-muted: #717973; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 32px; align-items: start; padding: 36px 0 24px; color: #202822; font-size: 14px; }

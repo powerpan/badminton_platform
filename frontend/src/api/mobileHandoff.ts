@@ -10,7 +10,7 @@ export const createHandoff = (order_id: number) => http.post<unknown, ApiRespons
 export const getHandoff = (id: string) => http.get<unknown, ApiResponse<Handoff>>(`/auth/mobile-handoffs/${id}`);
 export const decideHandoff = (id: string, decision: 'approve' | 'deny' | 'cancel', pairing_code?: string | null) =>
   http.post<unknown, ApiResponse<Handoff>>(`/auth/mobile-handoffs/${id}/decision`, { decision, pairing_code });
-// A public exchange must never attach, refresh or erase another account's existing session.
+// 扫码授权使用独立请求，保留手机上已登录的账号。
 const phone = axios.create({ baseURL: import.meta.env.VITE_API_BASE_URL || '/api', timeout: 10000 });
 async function phoneRequest(id: string, action: string, body: object): Promise<Handoff> {
   try { return (await phone.post<ApiResponse<Handoff>>(`/auth/mobile-handoffs/${id}/${action}`, body)).data.data; }

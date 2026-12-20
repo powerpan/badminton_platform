@@ -4,6 +4,7 @@ from typing import Any
 
 from config.settings import Settings
 from repositories import config_repository
+from utils.community_filter import DEFAULT_WORDS, WORD_DESCRIPTION, WORD_KEY, parse_words
 from utils.query import clean_text
 from utils.response import ApiError
 
@@ -52,6 +53,8 @@ def parse_time_value(value: str) -> time:
 
 
 def validate_config_value(config_key: str, config_value: str) -> str:
+    if config_key == WORD_KEY:
+        return ','.join(parse_words(config_value).values())
     value = clean_text(config_value)
     if config_key in TIME_KEYS:
         parse_time_value(value)
@@ -95,7 +98,11 @@ async def get_reservation_rules(settings: Settings) -> ReservationRules:
 
 
 async def list_configs(settings: Settings) -> list[dict[str, Any]]:
-    return await config_repository.list_configs(settings)
+    rows = await config_repository.list_configs(settings)
+    if not any(row['config_key'] == WORD_KEY for row in rows):
+        rows.append(dict(id=None, config_key=WORD_KEY, config_value=DEFAULT_WORDS,
+                         description=WORD_DESCRIPTION, updated_by=None, created_at=None, updated_at=None))
+    return rows
 
 
 async def public_reservation_rules(settings: Settings) -> dict[str, Any]:
@@ -121,6 +128,10 @@ async def update_config(
     config_value: str,
     updated_by: int,
 ) -> dict[str, Any]:
+    if config_key == WORD_KEY:
+        value = validate_config_value(config_key, config_value)
+        await config_repository.save_word_list(settings, WORD_KEY, value, WORD_DESCRIPTION, updated_by)
+        return await config_repository.get_config(settings, WORD_KEY)
     existing = await config_repository.get_config(settings, config_key)
     if existing is None:
         raise ApiError(404, "配置项不存在", 404)

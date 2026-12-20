@@ -43,3 +43,11 @@ async def update_config(
         """,
         (config_value, updated_by, config_key),
     )
+
+
+async def save_word_list(settings, key, value, description, updated_by):
+    await execute(settings, """
+        INSERT INTO config(config_key, config_value, description, updated_by)
+        VALUES (%s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE config_value=VALUES(config_value), updated_by=VALUES(updated_by)
+    """, (key, value, description, updated_by))

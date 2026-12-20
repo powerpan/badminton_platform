@@ -29,6 +29,16 @@ async def serve(config_path):
     config=Path(config_path);settings=Settings(**json.loads(config.read_text()));fault=config.parent/'fault.json'
     assert re.fullmatch('badminton_demo_delivery_[0-9a-f]{16}',settings.mysql_database)
     fixed=datetime.combine(date.today(),datetime.strptime('14:10','%H:%M').time())
+    # 临时服务与数据库共用 14:10，避免下午执行时把测试维护时段判成过去。
+    from services import court_service
+    from utils import booking_operations
+
+    class VenueClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed.astimezone(tz) if tz else fixed
+
+    court_service.datetime = booking_operations.datetime = VenueClock
     database._pool=await aiomysql.create_pool(host=settings.mysql_host,port=settings.mysql_port,user=settings.mysql_user,
         password=settings.mysql_password,db=settings.mysql_database,minsize=1,maxsize=10,autocommit=True,init_command=f'SET timestamp={int(fixed.timestamp())}')
     original=BaseHandler.write_json
@@ -170,6 +180,19 @@ async def run():
             assert (await request('/api/events'))['total']==1
             checks.append('event publish, single registration, duplicate/role rejection and cancellation preserve registered count')
 
+            config_path = '/api/admin/configs/community_sensitive_words'
+            configs = await request('/api/admin/configs', uid=1)
+            defaults = [row for row in configs if row['config_key'] == 'community_sensitive_words']
+            assert len(defaults) == 1 and '赌博' in defaults[0]['config_value']
+            await request('/api/community/posts', {'content':'赌。博'}, expected=400)
+            await request(config_path, {'config_value':'刷单,VIP群'}, uid=2, method='PUT', expected=403)
+            await request(config_path, {'config_value':'；，'}, uid=1, method='PUT', expected=400)
+            saved = await request(config_path, {'config_value':'刷单，VIP群\n刷单'}, uid=1, method='PUT')
+            assert saved['config_value'] == '刷单,VIP群'
+            for uid in (1, 2):
+                await request('/api/community/posts', {'content':'加 ｖ。I\u200bP 群'}, uid=uid, expected=400)
+            assert (await request('/api/admin/community/posts',uid=1))['total'] == 0
+            checks.append('community terms apply before insert, including normalized text and live admin edits')
             post=await request('/api/community/posts',{'content':'隔离测试球友动态'})
             admin_post=await request('/api/community/posts',{'content':'隔离测试管理员发布'},uid=1)
             for uid in (3,4):await request('/api/community/posts',{'content':'不应写入'},uid=uid,expected=403)
@@ -205,6 +228,38 @@ async def run():
             assert choices['items'][0]['start_time']=='16:00',choices
             assert (await request('/api/frontdesk/walk-ins/'+str(walk['id']),uid=3))['end_time']=='15:00'
             checks.append('recommendations exclude paid walk-in, pending extension and maintenance; release restores only the freed interval')
+            day = str(date.today() + timedelta(days=4))
+            lines = [dict(court_id=1, reserve_date=day, start_time=start, end_time=end,
+                          expected_amount_cents=10000) for start, end in [('09:00','10:00'), ('18:00','19:00')]]
+            payload = dict(items=lines, pay_method='mock_alipay', request_key=key(), expected_amount_cents=20000)
+            arm('/api/reservations')
+            await request('/api/reservations', payload, expected=599)
+            batch = await request('/api/reservations', payload)
+            payment = await request(f"/api/payments/{batch['payment_id']}")
+            assert payment['batch_total_cents'] == 20000 and batch['batch_size'] == 2
+            other = payment['batch_items'][1]
+            path = f"/api/payments/{other['payment_id']}/mock-confirm"
+            await request(path, {'request_key':key()}, expected=409)
+            confirm = dict(request_key=key(), batch_no=batch['batch_no'])
+            arm(path)
+            await request(path, confirm, expected=599)
+            await start()
+            await request(path, confirm)
+            for line in payment['batch_items']:
+                detail = await request(f"/api/reservations/{line['reservation_id']}")
+                assert detail['batch_no'] == batch['batch_no'] and detail['status'] == 'confirmed'
+            checks.append('batch retry after lost responses and restart confirms both slots from the second payment')
+            future = str(date.today() + timedelta(days=5))
+            again = dict(payload, request_key=key(), items=[dict(line, reserve_date=future) for line in lines])
+            for uid, prefix in [(1, '/api/admin'), (2, '/api')]:
+                pending = await request('/api/reservations', dict(again, request_key=key()))
+                group = await request(f"/api/payments/{pending['payment_id']}")
+                url = f"{prefix}/reservations/{group['batch_items'][1]['reservation_id']}/cancel"
+                await request(url, {}, uid=uid, method='PUT', expected=409)
+                await request(url, {'pending_batch': pending['batch_no']}, uid=uid, method='PUT')
+                closed = await request(f"/api/payments/{pending['payment_id']}")
+                assert all(line['status'] == 'canceled' for line in closed['batch_items'])
+            checks.append('admin and owner can cancel both pending reservations from the second line only after confirmation')
             print(json.dumps({'passed':True,'checks':checks,'backend_processes':restarts,'scope':'actual loopback HTTP TCP drops after service commit; owned disposable DB; browser UI not covered'},ensure_ascii=False,indent=2))
         finally:
             await stop();client.close();await close_pool()

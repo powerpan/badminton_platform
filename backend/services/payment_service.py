@@ -40,6 +40,20 @@ async def get(settings, actor, payment_id):
         FROM payment_order p WHERE p.id=%s''',(payment_id,))
     row['refunded_cents']=int(row['refunded_cents'])
     context=json.loads(row.pop('context_snapshot'))
+    if info['source'] == 'online' and context.get('batch_no'):
+        payments = await online.batch_rows(settings, info, include_details=True)
+        selected = next(p for p in payments if p['id'] == payment_id)
+        for field in ('status', 'paid_at', 'closed_at'):
+            row[field] = selected[field]
+        row['refunded_cents'] = int(selected['refunded_cents'])
+        row['batch_refunded_cents'] = sum(int(p['refunded_cents']) for p in payments)
+        row['batch_no'] = context['batch_no']
+        row['batch_items'] = [
+            {**json.loads(p['context_snapshot'])['target'], 'court_name': p['court_name'] or '原场地', 'refunded_cents': int(p['refunded_cents']),
+             'payment_id': p['id'], 'reservation_id': p['reservation_id'], 'amount_cents': p['amount_cents'],
+             'status': p['status']} for p in payments
+        ]
+        row['batch_total_cents'] = sum(p['amount_cents'] for p in payments)
     if row['purpose']=='reschedule':
         target=context['target']
         court=await fetch_one(settings,'SELECT court_name FROM court WHERE id=%s',(target['court_id'],))
@@ -59,6 +73,9 @@ async def act(settings, actor, payment_id, action, body):
     if info['shop_order_id']:
         return await shop.collect(settings,actor,info,action,key)
     if info['source']=='online':
+        batch_no, _ = online.batch_info(info)
+        if batch_no != body.get('batch_no'):
+            raise ApiError(409, '请重新打开合并付款，核对全部场次及总额', 409)
         rules=await get_reservation_rules(settings)
         handler=online.collect_change if info['purpose']=='reschedule' else online.collect
         return await handler(settings,actor,info,action,key,rules)

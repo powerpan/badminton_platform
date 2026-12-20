@@ -184,8 +184,7 @@ async def list_page(settings, filters, page, page_size):
 
 
 async def wallet_reconciliation(cursor,base,args):
-    # Filtered financial records select the customer cohort. Each selected wallet
-    # is checked against its COMPLETE ledger by ID, not just the date-filtered page.
+    # 筛选条件只决定核对哪些会员。核对余额时要按流水 ID 读取完整历史。
     sql='''SELECT a.user_id,u.username,a.balance_cents,a.points,latest.id AS latest_id,
         latest.balance_after_cents AS recorded_balance_cents,latest.points_after AS recorded_points,
         EXISTS(SELECT 1 FROM member_account_transaction bad
@@ -229,8 +228,7 @@ async def detail(settings,record_type,record_id):
         if sid:
             await cursor.execute('SELECT product_id,product_name_snapshot AS product_name,price_cents,quantity,subtotal_cents FROM shop_order_item WHERE order_id=%s ORDER BY id',(sid,))
             result['items']=list(await cursor.fetchall())
-        # One business includes its supplements and refunds. The account-only case
-        # stays scoped to that exact adjustment, rather than exposing unrelated history.
+        # 业务单包含补差和退款，手工调账只查当前记录。
         if rid:
             pwhere='p.reservation_order_id IN (SELECT id FROM reservation_order WHERE reservation_id=%s)';value=rid
             twhere='reservation_id=%s'

@@ -34,7 +34,7 @@ async def close_redis_clients() -> None:
 async def locks_exist(settings: Settings, keys: list[str]) -> list[bool]:
     if not keys:
         return []
-    # One round trip and a reusable connection instead of one connection per slot.
+    # 复用连接，一次查询所有时段。
     values = await get_redis_client(settings).mget(keys)
     return [value is not None for value in values]
 

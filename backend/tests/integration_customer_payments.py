@@ -231,6 +231,101 @@ async def run():
             assert len(rows) == 3 and sum(row['amount_cents'] for row in rows) == 31500
             assert all(int(row['refunded']) == row['amount_cents'] for row in rows)
         checks.append('both channels: repeated raises and decreases keep original booking id; final cancellation refunds each of three payments exactly and restores wallet/points')
+        from repositories import admin_booking_repository
+        before = {table: len(await fetch_all(settings, f'SELECT id FROM {table}'))
+                  for table in ('reservation', 'notification', 'member_account_transaction')}
+        items = [body(1, amount=10800), body(2, amount=18000)]
+        for item in items:
+            del item['request_key'], item['pay_method']
+        payload = dict(items=items, expected_amount_cents=28800, pay_method='balance', request_key='batch-create-001')
+        wrong = [dict(items[0], expected_amount_cents=10801), dict(items[1], expected_amount_cents=17999)]
+        await reject(create({**payload, 'items': wrong}))
+        await reject(create({**payload, 'expected_amount_cents': 1}), 400)
+        await reject(create({**payload, 'items': [items[0], dict(items[1], court_id=1)]}), 400)
+        await reject(create({**payload, 'items': [items[0], dict(items[1], reserve_date='2026-10-03')]}), 400)
+        await reject(create({**payload, 'items': [items[0], dict(items[1], expected_amount_cents=True)]}), 400)
+        await execute(settings, 'UPDATE court SET price_per_hour_cents=21000 WHERE id=2')
+        await reject(create(payload))
+        await execute(settings, 'UPDATE court SET price_per_hour_cents=20000 WHERE id=2')
+        assert not await fetch_all(settings, "SELECT id FROM reservation WHERE status='pending'")
+        assert not await fetch_all(settings, "SELECT id FROM payment_order WHERE status='pending'")
+        checks.append('invalid batch, overlapping slots, changed prices and offsetting quotes leave no reservations')
+
+        order, retry = await asyncio.gather(create(payload), create(dict(payload, items=items[::-1])))
+        assert order['id'] == retry['id'] and order['batch_size'] == 2
+        await reject(create(dict(payload, remark='变更')))
+        await reject(create(body(2, amount=18000), other))
+        batch = order['batch_no']
+        listing = await admin_booking_repository.list_page(settings, {'order_no': batch}, page=1, page_size=10)
+        assert listing['total'] == 2
+        query = await payment_service.get(settings, user, order['payment_id'])
+        assert query['batch_total_cents'] == 28800 and query['batch_no'] == batch
+        first, second = query['batch_items']
+        assert (await member_repository.get_booking_balance(settings, 2))['pending_amount_cents'] == 28800
+        await reject(act(order, 'balance_pay'))
+        await reject(cancel(order))
+        await reject(payment_service.get(settings, other, second['payment_id']), 404)
+        await reject(create(dict(payload, request_key='batch-over-limit', items=[dict(items[0], court_id=5),
+            dict(items[0], court_id=6)], expected_amount_cents=21600)), 400)
+        assert len(await fetch_all(settings, 'SELECT id FROM reservation')) == before['reservation'] + 2
+        checks.append('one batch after concurrent retries, daily limit, hold, admin lookup and single-order guard')
+
+        async def pay_line(line, batch_no, action='balance_pay', request=None):
+            return await payment_service.act(settings, user, line['payment_id'], action,
+                dict(request_key=request or secrets.token_hex(12), batch_no=batch_no))
+
+        await reject(pay_line(first, batch, 'mock_confirm'))
+        await execute(settings, 'UPDATE court SET status=0 WHERE id=2')
+        await reject(pay_line(first, batch))
+        assert await account() == {'balance_cents': 100000, 'points': 200}
+        assert len(await fetch_all(settings, 'SELECT id FROM member_account_transaction')) == before['member_account_transaction']
+        assert len(await fetch_all(settings, 'SELECT id FROM notification')) == before['notification']
+        await execute(settings, 'UPDATE court SET status=1 WHERE id=2')
+        await execute(settings, 'UPDATE member_account SET balance_cents=28800 WHERE user_id=2')
+        await asyncio.gather(pay_line(first, batch, request='batch-pay-001'), pay_line(second, batch))
+        await pay_line(second, batch, request='batch-pay-001')
+        assert await account() == {'balance_cents': 0, 'points': 488}
+        assert len(await fetch_all(settings, "SELECT id FROM reservation WHERE status='confirmed'")) == 2
+        assert len(await fetch_all(settings, 'SELECT id FROM member_account_transaction')) == before['member_account_transaction'] + 2
+        await reject(reservation_service.cancel_my_reservation(settings, current_user=user,
+            reservation_id=order['id'], body={'pending_batch': batch}))
+        await cancel(order)
+        assert await account() == {'balance_cents': 10800, 'points': 380}
+        partial = await payment_service.get(settings, user, second['payment_id'])
+        assert partial['status'] == 'succeeded' and partial['refunded_cents'] == 0
+        assert partial['batch_refunded_cents'] == 10800
+        assert [line['refunded_cents'] for line in partial['batch_items']] == [10800, 0]
+        await cancel({'id': second['reservation_id']})
+        assert await account() == {'balance_cents': 28800, 'points': 200}
+        assert (await payment_service.get(settings, user, first['payment_id']))['batch_refunded_cents'] == 28800
+        await execute(settings, 'UPDATE member_account SET balance_cents=100000 WHERE user_id=2')
+        checks.append('last court disabled rolls back whole payment, concurrent confirmations charge once, refunds per court')
+
+        mock = await create(dict(payload, request_key='batch-mock-001', pay_method='mock_alipay'))
+        await pay_line(mock, mock['batch_no'], 'mock_fail')
+        assert (await member_repository.get_booking_balance(settings, 2))['pending_amount_cents'] == 0
+        await pay_line(mock, mock['batch_no'], 'mock_confirm')
+        detail = await payment_service.get(settings, user, mock['payment_id'])
+        assert all(line['status'] == 'succeeded' for line in detail['batch_items'])
+        assert await account() == {'balance_cents': 100000, 'points': 488}
+        changed = await change(mock, 4, 10800)
+        await cancel(changed)
+        await cancel({'id': detail['batch_items'][1]['reservation_id']})
+        assert await account() == {'balance_cents': 100000, 'points': 200}
+        checks.append('mock failure then success, individual reschedule and refunds preserve the wallet')
+
+        same = [items[0], dict(items[0], start_time='18:00', end_time='19:00')]
+        split = dict(payload, items=same, expected_amount_cents=21600, request_key='batch-split-001')
+        pending = await create(split)
+        await reservation_service.cancel_my_reservation(settings, current_user=user,
+            reservation_id=pending['id'], body={'pending_batch': pending['batch_no']})
+        assert not await fetch_all(settings, "SELECT id FROM reservation WHERE status='pending'")
+        pending = await create(dict(split, request_key='batch-expiry-001'))
+        await execute(settings, 'UPDATE payment_order SET expires_at=NOW() WHERE id=%s', (pending['payment_id'],))
+        await reject(pay_line(pending, pending['batch_no']))
+        assert not await fetch_all(settings, "SELECT id FROM payment_order WHERE status='pending'")
+        assert (await member_repository.get_booking_balance(settings, 2))['pending_amount_cents'] == 0
+        checks.append('separate hours on one court, group cancellation and timeout release every hold')
         print(json.dumps({'passed': True, 'checks': checks, 'database_scope': 'disposable only'}, ensure_ascii=False, indent=2))
     finally:
         await close_pool()

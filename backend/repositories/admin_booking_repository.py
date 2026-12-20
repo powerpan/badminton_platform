@@ -45,8 +45,9 @@ def conditions(filters):
     if filters.get('order_no'):
         where.append('''(r.reservation_no=%s OR ro.order_no=%s OR EXISTS (
             SELECT 1 FROM payment_order p LEFT JOIN payment_refund rf ON rf.payment_order_id=p.id
-            WHERE p.reservation_order_id=ro.id AND (p.payment_no=%s OR rf.refund_no=%s)))''')
-        args.extend([filters['order_no']] * 4)
+            WHERE p.reservation_order_id=ro.id AND (p.payment_no=%s OR rf.refund_no=%s
+                OR JSON_UNQUOTE(JSON_EXTRACT(p.context_snapshot,'$.batch_no'))=%s)))''')
+        args.extend([filters['order_no']] * 5)
     return (' WHERE ' + ' AND '.join(where) if where else ''), args
 
 

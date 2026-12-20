@@ -12,6 +12,8 @@ export interface Reservation {
   attendance_recorded_at?: string | null;
   attendance_recorded_by?: number | null;
   reservation_no: string;
+  batch_no?: string | null;
+  batch_size?: number | null;
   user_id?: number | null;
   source?: 'online' | 'walk_in' | 'walk_in_extension';
   guest_name?: string | null;
@@ -56,13 +58,17 @@ export interface Reservation {
   canceled_at?: string | null;
 }
 
-export function createReservation(payload: {
+export interface BookingItem {
   court_id: number;
   reserve_date: string;
   start_time: string;
   end_time: string;
-  remark?: string;
   expected_amount_cents: number;
+}
+
+export function createReservation(payload: (BookingItem | { items: BookingItem[] }) & {
+  expected_amount_cents: number;
+  remark?: string;
   pay_method?: PaymentMethod;
   request_key?: string;
 }) {
@@ -83,8 +89,8 @@ export function getReservationSummary() {
   return http.get<unknown, ApiResponse<ReservationSummary>>("/reservations/summary");
 }
 
-export function cancelReservation(reservationId: number) {
-  return http.put<unknown, ApiResponse<Reservation>>(`/reservations/${reservationId}/cancel`);
+export function cancelReservation(reservationId: number, pendingBatch?: string | null) {
+  return http.put<unknown, ApiResponse<Reservation>>(`/reservations/${reservationId}/cancel`, pendingBatch ? { pending_batch: pendingBatch } : {});
 }
 
 export function payReservationOrder(orderId: number) {

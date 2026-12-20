@@ -14,7 +14,7 @@ import { getProfile } from "../api/auth";
 import { createReservation } from "../api/reservation";
 import { useAuthStore } from "../stores/auth";
 
-import { selectRange, rangePrice, timeToMinutes, type TimeRange } from "../utils/booking";
+import { changeSelection, quoteRange, rangePrice, stillAvailable, timeToMinutes, type BookingRange, type TimeRange } from "../utils/booking";
 
 const authStore = useAuthStore();
 
@@ -22,7 +22,7 @@ const courts = ref<Court[]>([]);
 const selectedCourtId = ref<number | null>(null);
 const selectedDate = ref(formatDateValue(new Date()));
 const slotMap = ref<Record<number, SlotItem[]>>({});
-const selectedSlot = ref<TimeRange | null>(null);
+const selection = ref<BookingRange[]>([]);
 const courtFilter = ref<number | null>(null);
 const rules = ref<ReservationRules | null>(null);
 const bookingBalance = ref<BookingBalance | null>(null);
@@ -65,48 +65,36 @@ const timelineRows = computed(() => {
   return Array.from(rows.values()).sort((left, right) => left.start_time.localeCompare(right.start_time));
 });
 
-const selectedDurationMinutes = computed(() => {
-  if (!selectedSlot.value) return 0;
-  const start = timeToMinutes(selectedSlot.value.start_time);
-  const end = timeToMinutes(selectedSlot.value.end_time);
-  return Math.max(0, end - start);
-});
-
-const selectedDurationLabel = computed(() => {
-  if (!selectedDurationMinutes.value) return "0 小时";
-  const hours = selectedDurationMinutes.value / 60;
-  return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} 小时`;
-});
-const selectedFeeCents = computed(() => {
-  if (!selectedCourt.value || !selectedDurationMinutes.value) return 0;
-  return rangePrice(selectedCourt.value.price_per_hour_cents, selectedSlot.value!);
-});
 const selectedDiscountRate = computed(() => {
   const member = currentMember.value;
   if (!member) return 100;
   if (member.expires_at && selectedDate.value > member.expires_at) return 100;
   return member.discount_rate || 100;
 });
-const discountCents = computed(() => {
-  const payable = Math.floor((selectedFeeCents.value * selectedDiscountRate.value) / 100);
-  return Math.max(0, selectedFeeCents.value - payable);
-});
-const payableFeeCents = computed(() => Math.max(0, selectedFeeCents.value - discountCents.value));
+const lines = computed(() => selection.value.map(item => {
+  const court = courts.value.find(c => c.id === item.court_id)!;
+  const price = quoteRange(item, court.price_per_hour_cents, selectedDiscountRate.value);
+  return { ...item, ...price, courtLabel: `${court.court_no} ${court.court_name}`, amount: formatMoney(price.payable) };
+}));
+const items = computed(() => lines.value.map(({ court_id, start_time, end_time, payable }) =>
+  ({ court_id, reserve_date: selectedDate.value, start_time, end_time, expected_amount_cents: payable })));
+const selectedFeeCents = computed(() => lines.value.reduce((sum, line) => sum + line.original, 0));
+const payableFeeCents = computed(() => lines.value.reduce((sum, line) => sum + line.payable, 0));
+const minutes = computed(() => selection.value.reduce((sum, line) =>
+  sum + timeToMinutes(line.end_time) - timeToMinutes(line.start_time), 0));
 const balanceEnough = computed(() => Boolean(bookingBalance.value) && bookingBalance.value!.available_balance_cents >= payableFeeCents.value);
 const selectedDateLabel = computed(() => formatDisplayDate(selectedDate.value));
 const calendarMonth = computed(() => `${selectedDate.value.slice(0, 4)}年${Number(selectedDate.value.slice(5, 7))}月`);
 const mobileSlots = computed(() => selectedCourtId.value ? slotMap.value[selectedCourtId.value] || [] : []);
 const receipt = computed(() => ({
-  courtLabel: selectedCourt.value ? `${selectedCourt.value.court_no} ${selectedCourt.value.court_name}` : '',
+  lines: lines.value,
   dateLabel: selectedDateLabel.value,
-  timeLabel: selectedSlot.value ? `${selectedSlot.value.start_time}–${selectedSlot.value.end_time}` : '',
-  durationLabel: selectedDurationLabel.value,
   fee: formatMoney(selectedFeeCents.value),
-  discountLabel: selectedSlot.value ? discountText(selectedDiscountRate.value) : '—',
-  discount: formatMoney(discountCents.value), total: formatMoney(payableFeeCents.value),
+  discountLabel: selection.value.length ? discountText(selectedDiscountRate.value) : '—',
+  discount: formatMoney(selectedFeeCents.value - payableFeeCents.value), total: formatMoney(payableFeeCents.value),
   availableBalance: bookingBalance.value ? formatMoney(bookingBalance.value.available_balance_cents) : '—',
   pendingBalance: bookingBalance.value ? formatMoney(bookingBalance.value.pending_amount_cents) : '—',
-  hasSelection: Boolean(selectedSlot.value), canConfirm: !loading.value && Boolean(selectedSlot.value),
+  canConfirm: !loading.value && !pendingRequest.value && selection.value.length > 0,
   submitting: submitting.value,
 }));
 
@@ -115,7 +103,7 @@ const dateOptions = computed(() => {
   const first = new Date(`${rules.value.min_date}T00:00:00`);
   const last = new Date(`${rules.value.max_date}T00:00:00`);
   const result = [];
-  // Quick choices are bounded; the date picker exposes the full configured range.
+  // 横排只显示一周，其他可订日期从日历选择。
   for (let index = 0; index < 7; index += 1) {
     const date = new Date(first);
     date.setDate(first.getDate() + index);
@@ -166,7 +154,11 @@ function courtSummary(court: Court) {
 }
 
 function clearSelection() {
-  if (!submitting.value) selectedSlot.value = null;
+  if (!submitting.value) selection.value = [];
+}
+
+function removeLine(index: number) {
+  if (!submitting.value) selection.value.splice(index, 1);
 }
 
 async function confirmFromReceipt() {
@@ -178,15 +170,16 @@ async function confirmFromReceipt() {
 async function applyRecommendation(item: Recommendation) {
   if (submitting.value) return;
   courtFilter.value = null;
-  await loadSlots();
+  await loadSlots(true);
+  if (errorMessage.value) return;
   const slots = (slotMap.value[item.court_id] || []).filter(slot => slot.start_time >= item.start_time && slot.end_time <= item.end_time);
   if (!slots.length || slots[0].start_time !== item.start_time || slots[slots.length - 1].end_time !== item.end_time || slots.some(slot => slot.status !== 'available')) {
     errorMessage.value = '这个推荐时段刚刚发生变化，请重新查找'; return;
   }
   selectedCourtId.value = item.court_id;
-  selectedSlot.value = { start_time: item.start_time, end_time: item.end_time };
+  if (!addRange(item.court_id, item, true)) return;
   recommendationsOpen.value = false;
-  message.value = '已选好推荐场次，请核对金额后确认预订';
+  message.value = '推荐场次已加入清单，请核对时间和金额';
 }
 
 function statusText(status: SlotItem["status"]) {
@@ -223,9 +216,9 @@ async function loadCourts() {
     courts.value = all;
     rules.value = ruleResponse.data;
     bookingBalance.value = balanceResponse.data;
-    selectedDate.value = ruleResponse.data.min_date;
     if (!selectedCourtId.value && all.length > 0) selectedCourtId.value = all[0].id;
-    await loadSlots();
+    if (selectedDate.value === ruleResponse.data.min_date) await loadSlots();
+    else selectedDate.value = ruleResponse.data.min_date;
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : "场地加载失败";
   } finally {
@@ -237,7 +230,7 @@ async function loadSlots(keepSelection = false) {
   const version = ++requestVersion;
   const date = selectedDate.value;
   if (!date) return;
-  if (!keepSelection) selectedSlot.value = null;
+  if (!keepSelection) selection.value = [];
   if (!keepSelection) loading.value = true;
   errorMessage.value = "";
   try {
@@ -254,25 +247,23 @@ async function loadSlots(keepSelection = false) {
       selectedDate.value = rules.value.min_date;
       return;
     }
+    const previousItems = JSON.stringify(items.value);
     authStore.setProfile(profileResponse.data);
     const freshCourts = new Map(responses.map(response => [response.court_id, response.court]));
     courts.value = courts.value.map(court => freshCourts.get(court.id) || court);
     slotMap.value = Object.fromEntries(responses.map(response => [response.court_id, response.slots])) as Record<number, SlotItem[]>;
-    if (selectedSlot.value && selectedCourtId.value) {
-      const selected = selectedSlot.value;
-      const slots = slotMap.value[selectedCourtId.value] || [];
-      const available = slots.filter(slot => slot.start_time >= selected.start_time && slot.end_time <= selected.end_time);
-      const minutes = available.reduce((total, slot) => total + timeToMinutes(slot.end_time) - timeToMinutes(slot.start_time), 0);
-      if (!available.length || available.some(slot => slot.status !== "available")
-        || minutes !== timeToMinutes(selected.end_time) - timeToMinutes(selected.start_time)
-        || minutes > rules.value.max_reservation_minutes) {
-        selectedSlot.value = null;
-        errorMessage.value = "已选时段或预约规则发生变化，请重新选择";
-      }
+    const maxMinutes = rules.value.max_reservation_minutes;
+    const remaining = selection.value.filter(item => stillAvailable(item, slotMap.value[item.court_id] || [], maxMinutes));
+    if (remaining.length !== selection.value.length) {
+      selection.value = remaining;
+      errorMessage.value = '部分时段已不可订，已从清单移除。请核对剩余场次。';
+      if (!submitting.value) ElMessage.warning(errorMessage.value);
+    } else if (keepSelection && !submitting.value && remaining.length && previousItems !== JSON.stringify(items.value)) {
+      ElMessage.warning('预订清单已更新，请核对各场金额');
     }
   } catch (error) {
     if (version !== requestVersion) return;
-    selectedSlot.value = null;
+    selection.value = [];
     slotMap.value = {};
     bookingBalance.value = null;
     errorMessage.value = error instanceof Error ? error.message : "时间段加载失败，请刷新重试";
@@ -282,21 +273,20 @@ async function loadSlots(keepSelection = false) {
 }
 
 async function refreshSlots() {
-  if (refreshing || submitting.value || loading.value || document.hidden) return;
+  if (refreshing || submitting.value || loading.value || receiptOpen.value || document.hidden) return;
   refreshing = true;
   try { await loadSlots(true); } finally { refreshing = false; }
 }
 
 function isSelected(courtId: number, row: TimeRange) {
-  return selectedCourtId.value === courtId && Boolean(selectedSlot.value
-    && row.start_time >= selectedSlot.value.start_time && row.end_time <= selectedSlot.value.end_time);
+  return selection.value.some(item => item.court_id === courtId
+    && row.start_time >= item.start_time && row.end_time <= item.end_time);
 }
 
 function selectCourt(court: Court) {
   if (submitting.value) return;
   if (courtFilter.value && courtFilter.value !== court.id) courtFilter.value = null;
   selectedCourtId.value = court.id;
-  selectedSlot.value = null;
   message.value = "";
 }
 
@@ -304,36 +294,44 @@ function chooseDateValue(value: string) {
   if (!submitting.value) selectedDate.value = value;
 }
 
-function chooseSlot(court: Court, slot: SlotItem) {
-  if (submitting.value) return;
-  if (!rules.value || slot.status !== "available") return;
-  const result = selectRange(slotMap.value[court.id] || [],
-    selectedCourtId.value === court.id ? selectedSlot.value : null, slot, rules.value.max_reservation_minutes);
-  errorMessage.value = result.error || "";
-  if (result.error) return;
-  selectedCourtId.value = court.id;
-  selectedSlot.value = result.range;
+function addRange(court_id: number, range: TimeRange, addOnly = false) {
+  if (submitting.value || loading.value || !rules.value) return false;
+  const { start_time, end_time } = range;
+  const result = changeSelection(selection.value, { court_id, start_time, end_time },
+    rules.value.max_reservation_minutes, rules.value.daily_reservation_limit, addOnly);
   message.value = "";
+  errorMessage.value = result.error;
+  if (result.error) {
+    ElMessage.warning(result.error);
+    return false;
+  }
+  selectedCourtId.value = court_id;
+  selection.value = result.ranges;
+  return true;
+}
+
+function chooseSlot(court: Court, slot: SlotItem) {
+  if (slot.status === 'available') addRange(court.id, slot);
 }
 
 async function submitReservation() {
   if (submitting.value) return;
-  if (!pendingRequest.value && (!selectedCourtId.value || !selectedSlot.value)) {
+  if (!pendingRequest.value && !selection.value.length) {
     errorMessage.value = "请先选择可预约时间段";
     return;
   }
-  const displayedAmount = payableFeeCents.value;
+  const displayedItems = JSON.stringify(items.value);
   submitting.value = true;
   errorMessage.value = "";
   message.value = "";
   try {
     if (!pendingRequest.value) {
       await loadSlots(true);
-      if (!selectedSlot.value || !selectedCourtId.value) {
+      if (!selection.value.length || errorMessage.value) {
         if (errorMessage.value) ElMessage.error(errorMessage.value);
         return;
       }
-      if (displayedAmount !== payableFeeCents.value) {
+      if (displayedItems !== JSON.stringify(items.value)) {
         errorMessage.value = '场地价格或会员权益已更新，请核对最新金额后再次确认预约';
         ElMessage.warning(errorMessage.value); return;
       }
@@ -341,9 +339,12 @@ async function submitReservation() {
         errorMessage.value = '可用余额不足，可以选择模拟支付宝，或联系前台充值';
         ElMessage.error(errorMessage.value); return;
       }
-      pendingRequest.value = { court_id: selectedCourtId.value, reserve_date: selectedDate.value,
-        start_time: selectedSlot.value.start_time, end_time: selectedSlot.value.end_time, remark: remark.value,
-        expected_amount_cents: payableFeeCents.value, pay_method: payMethod.value, request_key: createRequestKey() };
+      const selected = items.value;
+      pendingRequest.value = {
+        ...(selected.length === 1 ? selected[0] : { items: selected }),
+        remark: remark.value, expected_amount_cents: payableFeeCents.value,
+        pay_method: payMethod.value, request_key: createRequestKey(),
+      };
       sessionStorage.setItem(recoveryKey(), JSON.stringify(pendingRequest.value));
     }
     const response = await createReservation(pendingRequest.value);
@@ -352,18 +353,15 @@ async function submitReservation() {
     remark.value = "";
     await loadSlots();
     if (reservation.payment_id) {
-      message.value = reservation.status === 'pending' ? '待支付订单已创建，可在“我的预约”中继续支付或取消' : '已恢复原预约，请查看订单状态';
+      message.value = reservation.status === 'pending' ? '待支付订单已创建，可在“我的预订”中继续支付或取消' : '已恢复原预约，请查看订单状态';
       paymentId.value = reservation.payment_id; paymentVisible.value = true;
       return;
     }
     await authStore.fetchProfile();
-    message.value = "预约成功，已加入我的预约";
+    message.value = "预约成功，已加入我的预订";
   } catch (error) {
     if (error instanceof ApiRequestError && error.status && error.status >= 400 && error.status < 500) clearPendingRequest();
-    const text = error instanceof Error ? error.message : "预约提交失败";
-    const failure = text.includes("时间段") || text.includes("占用") || text.includes("已被预约")
-      ? "该时间段已被其他用户抢先预约，请重新选择"
-      : text;
+    const failure = error instanceof Error ? error.message : "预约提交失败";
     await loadSlots(true);
     errorMessage.value = pendingRequest.value ? `${failure}。结果未确认，已保存原请求，请恢复查询。` : failure;
     ElMessage.error(failure);
@@ -387,7 +385,6 @@ onMounted(async () => {
 });
 
 watch(courtFilter, () => {
-  selectedSlot.value = null;
   if (courtFilter.value) selectedCourtId.value = courtFilter.value;
 });
 
@@ -403,7 +400,7 @@ onUnmounted(() => {
   <section class="reservation-planner" :style="matrixStyle">
     <div class="planner-workspace">
       <header class="planner-heading">
-        <div><h1>场地预订</h1><p>选好日期，点击连续时段。</p></div>
+        <div><h1>场地预订</h1><p>同一天可选多场，点已选时段可取消。</p></div>
         <RouterLink to="/reservations" class="planner-orders">我的预订<ArrowRight /></RouterLink>
       </header>
 
@@ -437,7 +434,7 @@ onUnmounted(() => {
         </div>
         <p v-if="selectedCourt">{{ slotPrice(selectedCourt.price_per_hour_cents) }} / 小时 · {{ courtSummary(selectedCourt) }}</p>
       </section>
-      <div class="planner-mobile-slot-heading"><h2>选择连续时段</h2><button type="button" class="planner-link" :disabled="submitting" :aria-expanded="recommendationsOpen" aria-controls="planner-recommendations" @click="recommendationsOpen = !recommendationsOpen">找空闲场次<ArrowRight /></button></div>
+      <div class="planner-mobile-slot-heading"><h2>选择时段</h2><button type="button" class="planner-link" :disabled="submitting" :aria-expanded="recommendationsOpen" aria-controls="planner-recommendations" @click="recommendationsOpen = !recommendationsOpen">找空闲场次<ArrowRight /></button></div>
       <BookingRecommendations v-if="rules && courts.length" id="planner-recommendations" v-model="recommendationsOpen" :date="selectedDate" :courts="courts" :rules="rules" :disabled="submitting" @select="applyRecommendation" />
 
       <div v-loading="loading" class="planner-availability" :aria-busy="loading">
@@ -463,7 +460,7 @@ onUnmounted(() => {
           </div>
           <div class="planner-table-footer">
             <div class="planner-legend"><span><i />可选</span><span><i class="is-selected" />已选</span><span><i class="is-unavailable" />不可用</span></div>
-            <span v-if="rules">每格 {{ rules.slot_interval_minutes }} 分钟 · 最长 {{ rules.max_reservation_minutes / 60 }} 小时</span>
+            <span v-if="rules">每格 {{ rules.slot_interval_minutes }} 分钟 · 每场最长 {{ rules.max_reservation_minutes / 60 }} 小时</span>
           </div>
         </template>
       </div>
@@ -474,14 +471,14 @@ onUnmounted(() => {
       </div>
     </div>
     <aside class="planner-receipt-rail" aria-label="预订清单">
-      <BookingReceipt v-model="remark" v-model:pay-method="payMethod" v-bind="receipt" @clear="clearSelection" @confirm="confirmFromReceipt" />
+      <BookingReceipt v-model="remark" v-model:pay-method="payMethod" v-bind="receipt" @remove="removeLine" @clear="clearSelection" @confirm="confirmFromReceipt" />
     </aside>
     <div class="planner-mobile-action">
-      <div><strong>{{ receipt.total }}</strong><small>{{ selectedSlot ? `${selectedCourt?.court_no} · ${receipt.timeLabel} · ${selectedDurationLabel}` : '请选择连续时段' }}</small></div>
+      <div><strong>{{ receipt.total }}</strong><small>{{ lines.length ? `已选 ${lines.length} 场 · 共 ${minutes} 分钟` : '请选择时段' }}</small></div>
       <el-button type="primary" :loading="submitting" :disabled="!receipt.canConfirm" @click="receiptOpen = true">确认预约</el-button>
     </div>
     <el-drawer v-model="receiptOpen" title="费用明细" direction="btt" size="min(86dvh, 760px)" class="planner-receipt-drawer" :close-on-click-modal="!submitting" :close-on-press-escape="!submitting" :show-close="!submitting" destroy-on-close>
-      <BookingReceipt v-model="remark" v-model:pay-method="payMethod" v-bind="receipt" @clear="clearSelection" @confirm="confirmFromReceipt" />
+      <BookingReceipt v-model="remark" v-model:pay-method="payMethod" v-bind="receipt" @remove="removeLine" @clear="clearSelection" @confirm="confirmFromReceipt" />
     </el-drawer>
   </section>
   <PaymentDialog v-model="paymentVisible" :payment-id="paymentId" @paid="afterPayment" @updated="loadSlots()" />

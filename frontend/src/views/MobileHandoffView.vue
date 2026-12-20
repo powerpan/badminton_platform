@@ -15,7 +15,7 @@ const seconds = computed(() => Math.max(0, Math.ceil((handoff.value?.expires_at 
 function schedule() { clearTimeout(timer); timer = setTimeout(() => void exchange(), 2000); }
 async function exchange() {
   if (!handoff.value || !consent.value || exchanging.value || !seconds.value || ended.value) return;
-  // Another tab may have changed the browser account while approval was pending.
+  // 等待确认期间，其他标签页可能已经切换账号。
   if (currentBrowserAccount() !== consentAccount) {
     existingAccount.value = currentBrowserAccount(); consent.value = false;
     error.value = '当前浏览器账号已变化，请确认后继续'; return;

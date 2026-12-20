@@ -28,6 +28,10 @@ RESERVATION_MONEY_COLUMNS = (
 )
 
 RESERVATION_ORDER_COLUMNS = (
+    "(SELECT JSON_UNQUOTE(JSON_EXTRACT(context_snapshot,'$.batch_no')) FROM payment_order "
+    "WHERE reservation_order_id=ro.id AND purpose='initial' LIMIT 1) AS batch_no, "
+    "(SELECT CAST(JSON_EXTRACT(context_snapshot,'$.batch_size') AS UNSIGNED) FROM payment_order "
+    "WHERE reservation_order_id=ro.id AND purpose='initial' LIMIT 1) AS batch_size, "
     "(SELECT id FROM payment_order WHERE reservation_order_id=ro.id AND purpose='initial' LIMIT 1) AS payment_id, "
     "(SELECT MAX(id) FROM payment_order WHERE reservation_order_id=ro.id AND purpose='reschedule' AND status='pending' AND expires_at>NOW()) AS reschedule_payment_id, "
     "ro.id AS order_id, ro.order_no, ro.status AS order_status, "
@@ -42,8 +46,7 @@ def _minutes(value: time) -> int:
 
 
 async def get_user_summary(settings: Settings, *, user_id: int) -> dict[str, Any]:
-    # Query the complete history, not a recent page: the earliest future booking
-    # can be on a later page when the usual list is sorted newest first.
+    # 列表按创建时间倒序，最近要开场的预约可能在下一页。
     columns = f"""
         SELECT r.*, c.court_no, c.court_name, {RESERVATION_OPERATIONS_COLUMNS}, {RESERVATION_ORDER_COLUMNS}
         FROM reservation r JOIN court c ON c.id = r.court_id

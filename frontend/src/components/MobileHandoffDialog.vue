@@ -17,7 +17,7 @@ async function generate() {
   const current = ++version, old = handoff.value;
   loading.value = true; error.value = '';
   try {
-    // Await cancellation before replacing a still-live QR.
+    // 旧码作废后再换新码。
     if (old && old.expires_at * 1000 > Date.now()) await cancel(old);
     handoff.value = undefined;
     const result = (await createHandoff(props.orderId)).data;

@@ -104,6 +104,30 @@ async def refresh_reservation_statuses(settings: Settings) -> int:
     return staff_expired_count + online_expired_count + shop_expired_count + recharge_expired_count + expired_count + completed_count
 
 
+def parse_booking_items(body, total):
+    from utils.staff_booking import parse_target
+    items = body['items']
+    if not isinstance(items, list) or not 2 <= len(items) <= 50:
+        raise ApiError(400, '合并预约每次可选 2 至 50 场')
+    lines = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ApiError(400, '场次格式错误')
+        amount = item.get('expected_amount_cents')
+        if type(amount) is not int or not 0 <= amount <= total:
+            raise ApiError(400, '请核对每场应付金额')
+        lines.append((parse_target(item), amount))
+    if sum(amount for _, amount in lines) != total:
+        raise ApiError(400, '合计与各场应付金额不符')
+    if len({t['reserve_date'] for t, _ in lines}) != 1:
+        raise ApiError(400, '只能合并预约同一天的场次')
+    lines.sort(key=lambda line: (line[0]['court_id'], line[0]['start_time']))
+    for (first, _), (second, _) in zip(lines, lines[1:]):
+        if first['court_id'] == second['court_id'] and first['end_time'] >= second['start_time']:
+            raise ApiError(400, '同一场地的时段不能重叠，相邻时段请合并选择')
+    return lines
+
+
 async def create_reservation(
     settings: Settings,
     *,
@@ -119,11 +143,14 @@ async def create_reservation(
     expected=body.get('expected_amount_cents')
     if type(expected) is not int or not 0<=expected<=2_147_483_647:
         raise ApiError(400,'请刷新预约金额后重新确认',400)
-    target=parse_target(body)
-    # Legacy callers retain balance semantics; new clients send a stable key.
-    key=request_key(body) if 'request_key' in body else uuid4().hex
-    rid=await online.create(settings,current_user,target,await get_reservation_rules(settings),method,expected,
-        text_field(body,'remark',255),key)
+    if 'items' in body:
+        key = request_key(body)
+        lines = parse_booking_items(body, expected)
+    else:
+        key = request_key(body) if 'request_key' in body else uuid4().hex
+        lines = [(parse_target(body), expected)]
+    rid = await online.create(settings, current_user, lines, await get_reservation_rules(settings),
+                              method, expected, text_field(body, 'remark', 255), key)
     await online.expire(settings,rid)
     detail=await reservation_repository.get_reservation_detail(settings,rid)
     if detail is None: raise ApiError(500,'预约已创建，请通过订单列表查询结果',500)
@@ -236,7 +263,8 @@ async def cancel_my_reservation(
         payload=body or {}
         key=request_key(payload) if 'request_key' in payload else f'cancel-online-{reservation_id}'
         info=await online.link(settings,payment['id'])
-        return await online.cancel(settings,current_user,info,key,text_field(payload,'reason',255) or '用户取消预约')
+        return await online.cancel(settings,current_user,info,key,text_field(payload,'reason',255) or '用户取消预约',
+            pending_batch=payload.get('pending_batch'))
     if reservation["status"] not in {"pending", "confirmed"}:
         raise ApiError(400, "当前预约状态不能取消", 400)
     reserve_date = reservation["reserve_date"]
@@ -353,7 +381,8 @@ async def admin_cancel_reservation(
         payload=body or {}
         key=request_key(payload) if 'request_key' in payload else f'admin-cancel-{reservation_id}'
         return await online.cancel(settings,current_user,await online.link(settings,payment['id']),key,
-            text_field(payload,'reason',255) or '管理员取消预约',by_admin=True)
+            text_field(payload,'reason',255) or '管理员取消预约',by_admin=True,
+            pending_batch=payload.get('pending_batch'))
     if reservation["status"] == "canceled":
         raise ApiError(400, "预约已取消", 400)
     if reservation["status"] in {"completed", "expired"}:

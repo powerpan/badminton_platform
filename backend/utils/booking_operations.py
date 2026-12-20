@@ -82,7 +82,7 @@ def rank_windows(courts, slot_map, *, day, earliest, duration, interval, account
             if minutes(end) - minutes(start) != duration:
                 continue
             cost = price(court, account, {'reserve_date': day, 'start_time': start, 'end_time': end})
-            # Isolated single-slot leftovers are a final tie-break, never a hard rule.
+            # 前几项相同时，优先选留下零散时段较少的方案。
             fragments = int(i > 0 and slots[i-1]['status'] == 'available' and (i == 1 or slots[i-2]['status'] != 'available'))
             fragments += int(last < len(slots) and slots[last]['status'] == 'available' and (last+1 == len(slots) or slots[last+1]['status'] != 'available'))
             key = (minutes(start) - minutes(earliest), int(bool(preferred) and court['id'] != preferred), cost['payable_amount_cents'], fragments, court['court_no'], court['id'])

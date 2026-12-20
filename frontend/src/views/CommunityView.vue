@@ -13,6 +13,7 @@ import { useAuthStore } from "../stores/auth";
 const authStore = useAuthStore();
 const posts = ref<CommunityPost[]>([]);
 const content = ref("");
+const postError = ref("");
 const page = ref({ page: 1, page_size: 10, total: 0 });
 const loading = ref(false);
 const errorMessage = ref("");
@@ -41,9 +42,11 @@ async function loadPosts(reset = false) {
 }
 
 async function submitPost() {
+  if (loading.value) return;
+  postError.value = "";
   const text = content.value.trim();
   if (!text) {
-    ElMessage.error("动态内容不能为空");
+    postError.value = "动态内容不能为空";
     return;
   }
   loading.value = true;
@@ -53,7 +56,7 @@ async function submitPost() {
     await loadPosts(true);
     ElMessage.success("动态已发布");
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "发布动态失败");
+    postError.value = error instanceof Error ? error.message : "发布动态失败";
   } finally {
     loading.value = false;
   }
@@ -91,8 +94,10 @@ onMounted(() => loadPosts());
   <el-card v-if="authStore.canConsume" shadow="never" class="panel-card community-compose" v-loading="loading">
     <el-form label-position="top" @submit.prevent="submitPost">
       <el-form-item label="发布动态">
-        <el-input v-model="content" type="textarea" :rows="4" maxlength="1000" show-word-limit placeholder="写下今天想约的场次、训练心得或装备体验" />
+        <el-input v-model="content" @input="postError = ''" type="textarea" :rows="4" maxlength="1000" show-word-limit placeholder="写下今天想约的场次、训练心得或装备体验" />
       </el-form-item>
+      <p v-if="postError" class="post-error" role="alert">{{ postError }}</p>
+      <p v-else class="muted-text">发布前会检查敏感词。请勿发布博彩、刷单等信息。</p>
       <el-button type="primary" native-type="submit" :loading="loading">发布动态</el-button>
     </el-form>
   </el-card>
@@ -126,6 +131,7 @@ onMounted(() => loadPosts());
 </template>
 
 <style scoped>
+.post-error { color: var(--el-color-danger); margin: 0 0 12px; }
 .community-post p {
   display: block;
   overflow: visible;

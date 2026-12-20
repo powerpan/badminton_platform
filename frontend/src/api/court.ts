@@ -75,7 +75,7 @@ export function getCourtSlots(courtId: number, date: string) {
   return http.get<unknown, ApiResponse<CourtSlots>>(`/courts/${courtId}/slots`, { params: { date } });
 }
 
-// Administrative drawers must offer the same complete list as the booking page.
+// 管理端的场地选择器也要读完所有分页。
 export async function getAllCourts(status?: number): Promise<Court[]> {
   const first = await getCourts({ status, page_size: 100 });
   const items = [...first.data.items];

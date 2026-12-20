@@ -1,6 +1,3 @@
-/* Existing shop components, extracted without changing declarations. */
-
-
 .order-detail {
   display: grid;
   gap: 12px;

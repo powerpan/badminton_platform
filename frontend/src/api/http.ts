@@ -83,7 +83,7 @@ http.interceptors.response.use(
     const requestUrl = originalConfig?.url || "";
     const sentAuthorization = originalConfig?.headers?.Authorization;
     const sessionUnchanged = () => sentAuthorization === `Bearer ${localStorage.getItem('bf_token')}`;
-    // A delayed failure from the previous account cannot erase a newly accepted phone login.
+    // 切换账号后，旧请求返回的 401 不能清除新会话。
     if (sentAuthorization && !sessionUnchanged()) return Promise.reject(new ApiRequestError(message, status));
     if (status === 401 && originalConfig && !originalConfig._retry && !isPublicAuthRequest(requestUrl)) {
       originalConfig._retry = true;
